@@ -85,7 +85,7 @@ Highlights:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | `postgresql+asyncpg://app:app@localhost:5433/appanalytics` | Async SQLAlchemy DSN |
+| `DATABASE_URL` | Required (see `.env.example` for local development) | Async SQLAlchemy DSN |
 | `AUTH_ENABLED` | `true` | Require an authenticated account for application APIs |
 | `AUTH_SECRET_KEY` | — | Secret for signing expiring session cookies; required when auth is enabled |
 | `AUTH_ACCESS_TOKEN_MINUTES` | `60` | Session lifetime |

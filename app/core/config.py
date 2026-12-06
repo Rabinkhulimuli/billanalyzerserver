@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_json: bool = True
 
-    database_url: str = "postgresql+asyncpg://app:app@localhost:5433/appanalytics"
+    database_url: str = Field(default="", validate_default=True)
 
     storage_backend: Literal["local", "cloudinary"] = "cloudinary"
     storage_dir: Path = DEFAULT_STORAGE_DIR
@@ -105,6 +105,13 @@ class Settings(BaseSettings):
     def _blank_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("database_url")
+    @classmethod
+    def _require_database_url(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("DATABASE_URL must be configured")
         return value
 
     @field_validator("default_date_system")

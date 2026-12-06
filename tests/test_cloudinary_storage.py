@@ -12,10 +12,13 @@ from app.core.config import Settings
 from app.core.exceptions import CloudinaryStorageError
 from app.services import cloudinary_storage
 
+TEST_DATABASE_URL = "postgresql+asyncpg://test:test@localhost:5432/test"
+
 
 def cloud_settings() -> Settings:
     return Settings(
         _env_file=None,
+        database_url=TEST_DATABASE_URL,
         storage_backend="cloudinary",
         cloudinary_url="cloudinary://api-key:api-secret@example-cloud",
     )
@@ -25,7 +28,11 @@ def test_cloudinary_backend_requires_account_credentials(tmp_path: Path) -> None
     with pytest.raises(CloudinaryStorageError, match="CLOUDINARY_URL is not configured"):
         cloudinary_storage.upload_asset(
             tmp_path / "receipt.png",
-            settings=Settings(_env_file=None, storage_backend="cloudinary"),
+            settings=Settings(
+                _env_file=None,
+                database_url=TEST_DATABASE_URL,
+                storage_backend="cloudinary",
+            ),
             user_id=uuid.uuid4(),
             mime_type="image/png",
         )

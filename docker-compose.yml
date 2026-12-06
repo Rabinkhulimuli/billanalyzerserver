@@ -23,6 +23,7 @@ services:
     container_name: appanalytics-app
     environment:
       DATABASE_URL: postgresql+asyncpg://app:app@db:5432/appanalytics
+      PORT: "8000"
       STORAGE_DIR: /data/storage
       STORAGE_BACKEND: cloudinary
       CLOUDINARY_URL: ${CLOUDINARY_URL:-}

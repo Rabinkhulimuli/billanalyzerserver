@@ -1,0 +1,28 @@
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from app.core.config import Settings
+
+
+def _settings_without_dotenv() -> Settings:
+    return Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+
+def test_database_url_is_required_without_environment_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    with pytest.raises(ValidationError, match="database_url"):
+        _settings_without_dotenv()
+
+
+def test_database_url_is_loaded_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_url = "postgresql+asyncpg://user:pass@db.example:5432/app"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+
+    assert _settings_without_dotenv().database_url == database_url
