@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,6 +69,9 @@ def report_filters(
     description=(
         "Aggregates line-item amount, debit, credit and net totals per calendar month in SQL, "
         "and returns totals across the selected date range grouped by currency. "
+        "Use debit_total for expenditure; rows are chronological and separated by currency. "
+        "When a transaction has no extracted or inferred date, its document upload date is used "
+        "for report grouping. "
         "Suspected duplicates, merged rows and soft-deleted documents are "
         "excluded by default; undated rows are returned separately."
     ),
@@ -94,7 +99,10 @@ async def monthly(
 @router.get(
     "/yearly",
     summary="Yearly totals",
-    description="Same rules as the monthly report, grouped by calendar year.",
+    description=(
+        "Same rules as the monthly report, grouped by calendar year. "
+        "Use debit_total for expenditure; rows are chronological and separated by currency."
+    ),
 )
 async def yearly(
     year: int | None = Query(None, ge=1900, le=2200),
@@ -120,24 +128,57 @@ async def yearly(
     "/items",
     summary="Item totals",
     description=(
-        "Aggregates quantity and value per canonical item (falling back to the "
-        "normalized name for unlinked rows)."
+        "Ranks item expenditure by debit_total, with transaction count and quantity totals. "
+        "Use limit to return the top or least-spent items; the limit applies within each "
+        "currency unless display_currency is selected. currency filters source transactions, "
+        "while display_currency converts totals using historical Frankfurter rates. "
+        "Use year and optional month for calendar-period filtering, or date_from/date_to."
     ),
 )
 async def items(
+    year: int | None = Query(None, ge=1900, le=2200),
+    month: int | None = Query(None, ge=1, le=12),
+    limit: int | None = Query(None, ge=1, le=100),
+    ranking: Literal["most_spent", "least_spent"] = Query("most_spent"),
+    display_currency: str | None = Query(
+        None, min_length=3, max_length=3, pattern=r"^[A-Za-z]{3}$"
+    ),
     filters: ReportFilters = Depends(report_filters),
     session: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_user),
 ) -> dict:
+    if month is not None and year is None:
+        raise AppError(
+            "month requires year",
+            code="validation_error",
+            status_code=422,
+        )
+    if year is not None and (filters.date_from is not None or filters.date_to is not None):
+        raise AppError(
+            "year/month cannot be combined with date_from or date_to",
+            code="validation_error",
+            status_code=422,
+        )
+    date_from = filters.date_from
+    date_to = filters.date_to
+    if year is not None:
+        selected_month = month or 1
+        date_from = date(year, selected_month, 1)
+        last_day = monthrange(year, selected_month)[1]
+        date_to = date(year, selected_month, last_day)
+
     report = await item_report(
         session,
         user.id,
-        date_from=filters.date_from,
-        date_to=filters.date_to,
+        date_from=date_from,
+        date_to=date_to,
         currency=filters.currency,
         direction=filters.direction,
         include_duplicates=filters.include_duplicates,
         include_merged=filters.include_merged,
+        limit=limit,
+        ranking=ranking,
+        display_currency=display_currency,
     )
     return success(report.model_dump(mode="json"))
 

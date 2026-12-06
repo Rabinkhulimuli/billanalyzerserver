@@ -87,6 +87,10 @@ class Settings(BaseSettings):
 
     low_confidence_threshold: float = Field(default=0.6, ge=0, le=1)
     cors_origins: list[str] = []
+    rate_limit_requests: int = Field(default=120, ge=1, le=100_000)
+    rate_limit_window_seconds: int = Field(default=60, ge=1, le=3_600)
+    auth_rate_limit_requests: int = Field(default=5, ge=1, le=1_000)
+    auth_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3_600)
 
     @field_validator("allowed_extensions")
     @classmethod

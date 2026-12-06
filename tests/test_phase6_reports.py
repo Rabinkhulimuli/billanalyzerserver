@@ -6,6 +6,7 @@ import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -90,6 +91,7 @@ async def seed_reports(session: AsyncSession, settings: Settings) -> dict[str, o
     user = await _user(session, settings)
     doc1 = await create_document(session, user, filename="january.csv")
     doc2 = await create_document(session, user, filename="february.csv")
+    doc2.uploaded_at = datetime(2025, 1, 1, tzinfo=UTC)
     deleted_doc = await create_document(session, user, filename="deleted.csv", deleted=True)
 
     widget = Item(user_id=user.id, canonical_name="Widget", normalized_name="widget")
@@ -253,11 +255,8 @@ async def test_monthly_report_excludes_duplicates_merged_and_deleted(
     assert Decimal(grand_total["credit_total"]) == Decimal("250.00")
     assert Decimal(grand_total["net_total"]) == Decimal("185.00")
 
-    # Undated rows are never dropped, they get their own bucket.
-    assert len(report["undated"]) == 1
-    undated = report["undated"][0]
-    assert Decimal(undated["credit_total"]) == Decimal("60.00")
-    assert undated["count"] == 1
+    # Missing transaction dates use their document upload date for reports.
+    assert report["undated"] == []
 
     # Money leaves the API as a decimal string, not a float.
     assert isinstance(january["debit_total"], str)
@@ -304,13 +303,16 @@ async def test_yearly_report_and_date_filters(
     await seed_reports(session, test_settings)
 
     yearly = client.get("/api/v1/reports/yearly").json()["data"]
-    assert len(yearly["rows"]) == 1
+    assert len(yearly["rows"]) == 2
     row = yearly["rows"][0]
     assert row["period_start"] == "2024-01-01"
     assert Decimal(row["debit_total"]) == Decimal("65.00")
     assert Decimal(row["credit_total"]) == Decimal("250.00")
     assert Decimal(row["net_total"]) == Decimal("185.00")
     assert row["count"] == 4
+    uploaded_date_row = _period_row(yearly["rows"], "2025-01-01")
+    assert uploaded_date_row["count"] == 1
+    assert Decimal(uploaded_date_row["credit_total"]) == Decimal("60.00")
 
     filtered = client.get(
         "/api/v1/reports/monthly",
@@ -326,6 +328,34 @@ async def test_yearly_report_and_date_filters(
     assert invalid.json()["error"]["code"] == "validation_error"
 
 
+async def test_period_reports_fall_back_to_document_upload_date(
+    client: TestClient, session: AsyncSession, test_settings: Settings
+) -> None:
+    user = await _user(session, test_settings)
+    document = await create_document(session, user, filename="undated.csv")
+    document.uploaded_at = datetime(2023, 7, 18, tzinfo=UTC)
+    await add_transaction(
+        session,
+        user,
+        document,
+        txn_date=None,
+        direction="bought",
+        amount=Decimal("75.00"),
+    )
+    await session.commit()
+
+    monthly = client.get("/api/v1/reports/monthly", params={"year": 2023}).json()["data"]
+    assert len(monthly["rows"]) == 1
+    assert monthly["rows"][0]["period_start"] == "2023-07-01"
+    assert Decimal(monthly["rows"][0]["debit_total"]) == Decimal("75.00")
+    assert monthly["undated"] == []
+
+    yearly = client.get("/api/v1/reports/yearly").json()["data"]
+    assert len(yearly["rows"]) == 1
+    assert yearly["rows"][0]["period_start"] == "2023-01-01"
+    assert Decimal(yearly["rows"][0]["debit_total"]) == Decimal("75.00")
+
+
 async def test_item_report_groups_by_canonical_item(
     client: TestClient, session: AsyncSession, test_settings: Settings
 ) -> None:
@@ -335,12 +365,13 @@ async def test_item_report_groups_by_canonical_item(
     report = client.get("/api/v1/reports/items").json()["data"]
     rows = {row["name"]: row for row in report["rows"]}
     assert set(rows) == {"Widget", "Material", "Shop Fees"}
+    assert [row["name"] for row in report["rows"]] == ["Material", "Shop Fees", "Widget"]
 
     widget_row = rows["Widget"]
     assert widget_row["item_id"] == str(widget.id)
     assert Decimal(widget_row["credit_total"]) == Decimal("250.00")
-    assert Decimal(widget_row["quantity_total"]) == Decimal("5")
-    assert widget_row["count"] == 2
+    assert Decimal(widget_row["quantity_total"]) == Decimal("6")
+    assert widget_row["count"] == 3
 
     material = rows["Material"]
     assert Decimal(material["debit_total"]) == Decimal("40.00")
@@ -350,8 +381,89 @@ async def test_item_report_groups_by_canonical_item(
     assert unlinked["item_id"] is None
     assert Decimal(unlinked["debit_total"]) == Decimal("25.00")
 
-    assert report["undated"][0]["count"] == 1
-    assert Decimal(report["undated"][0]["credit_total"]) == Decimal("60.00")
+    assert report["undated"] == []
+
+
+async def test_item_report_ranking_limit_period_and_display_currency(
+    client: TestClient,
+    session: AsyncSession,
+    test_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seeded = await seed_reports(session, test_settings)
+    user = seeded["user"]
+    widget = seeded["widget"]
+    document = seeded["doc1"]
+    await add_transaction(
+        session,
+        user,
+        document,
+        txn_date=date(2024, 3, 5),
+        direction="bought",
+        amount=Decimal("2.00"),
+        quantity=Decimal("1"),
+        item_name="Widget",
+        normalized_name="widget",
+        item_id=widget.id,
+        currency="USD",
+        line_no=6,
+    )
+    await add_transaction(
+        session,
+        user,
+        document,
+        txn_date=date(2024, 3, 5),
+        direction="sold",
+        amount=Decimal("15.00"),
+        item_name="Gift Card",
+        normalized_name="gift card",
+        currency="NPR",
+        line_no=7,
+    )
+    await session.commit()
+
+    async def fake_historical_rates(
+        base: str, quote: str, _start_date: date, _end_date: date
+    ) -> dict[date, Decimal]:
+        assert base == "USD"
+        assert quote == "NPR"
+        return {date(2024, 3, 5): Decimal("100")}
+
+    monkeypatch.setattr("app.services.reports.historical_rates", fake_historical_rates)
+
+    most_spent = client.get(
+        "/api/v1/reports/items",
+        params={
+            "year": 2024,
+            "display_currency": "npr",
+            "limit": 2,
+            "ranking": "most_spent",
+        },
+    )
+    assert most_spent.status_code == 200, most_spent.text
+    report = most_spent.json()["data"]
+    assert report["display_currency"] == "NPR"
+    assert report["exchange_rate_provider"] == "Frankfurter"
+    assert [row["name"] for row in report["rows"]] == ["Widget", "Material"]
+    widget_row = report["rows"][0]
+    assert widget_row["count"] == 3
+    assert Decimal(widget_row["debit_total"]) == Decimal("200.00")
+    assert widget_row["source_currencies"] == ["NPR", "USD"]
+
+    least_spent = client.get(
+        "/api/v1/reports/items",
+        params={
+            "year": 2024,
+            "month": 3,
+            "display_currency": "NPR",
+            "limit": 5,
+            "ranking": "least_spent",
+        },
+    ).json()["data"]
+    assert [row["name"] for row in least_spent["rows"]] == ["Widget"]
+
+    invalid_month = client.get("/api/v1/reports/items", params={"month": 3})
+    assert invalid_month.status_code == 422
 
 
 async def test_ledger_running_balance_and_pagination(

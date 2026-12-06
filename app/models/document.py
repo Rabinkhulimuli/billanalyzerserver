@@ -47,6 +47,10 @@ class Document(UUIDPrimaryKeyMixin, Base):
         Index("ix_documents_user_uploaded", "user_id", "uploaded_at"),
         Index("ix_documents_user_status", "user_id", "status"),
         Index("ix_documents_batch", "batch_id"),
+        CheckConstraint(
+            "duplicate_of_document_id IS NULL OR duplicate_of_document_id <> id",
+            name="duplicate_not_self",
+        ),
     )
 
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -83,6 +87,9 @@ class Document(UUIDPrimaryKeyMixin, Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     attempt_count: Mapped[int] = mapped_column(nullable=False, default=0, server_default=text("0"))
     merged_into_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("documents.id", ondelete="SET NULL"), nullable=True
+    )
+    duplicate_of_document_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("documents.id", ondelete="SET NULL"), nullable=True
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

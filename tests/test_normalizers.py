@@ -17,10 +17,12 @@ from app.dedupe.matchers import (
     phash_distance,
     phash_similarity,
 )
+from app.extractors.types import RawRow
 from app.normalizers.dates import ad_to_bs_string, parse_date
 from app.normalizers.direction import infer_direction
 from app.normalizers.items import normalize_item_name
 from app.normalizers.money import parse_money, parse_quantity
+from app.normalizers.transactions import NormalizationOptions, normalize_row
 
 USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
@@ -112,10 +114,22 @@ def test_parse_date_returns_none_for_garbage() -> None:
         ({"hint": "sold"}, Direction.SOLD),
         ({"item_name": "Sales at counter"}, Direction.SOLD),
         ({"item_name": "Purchased stock"}, Direction.BOUGHT),
+        ({"item_name": "Milk"}, Direction.BOUGHT),
+        ({"item_name": "Capital gain"}, Direction.CREDIT),
+        ({"explicit": "profit"}, Direction.CREDIT),
     ],
 )
 def test_infer_direction(kwargs: dict[str, object], expected: Direction) -> None:
     assert infer_direction(**kwargs) == expected
+
+
+def test_normalized_item_without_direction_defaults_to_expense() -> None:
+    transaction = normalize_row(
+        RawRow(line_no=1, values={"item_name": "Milk", "line_total": "25.00"}),
+        NormalizationOptions(user_id=USER_ID),
+    )
+
+    assert transaction.direction is Direction.BOUGHT
 
 
 def test_fingerprint_is_stable_and_amount_sensitive() -> None:

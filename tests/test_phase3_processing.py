@@ -10,11 +10,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.enums import DocumentStatus, ExtractionStatus, JobStatus, JobType, StorageProvider
+from app.extractors.types import RawExtraction, RawRow
 from app.models import Document, ExtractionRun, Item, Job, Transaction, User
 from app.services.jobs import claim_job
 from app.services.processing import process_document
@@ -244,3 +246,87 @@ async def test_soft_deleted_documents_are_skipped(
         .where(ExtractionRun.document_id == document.id)
     )
     assert run_count == 0
+
+
+async def test_reference_duplicates_are_confirmed_after_processing(
+    client: TestClient,
+    session: AsyncSession,
+    test_settings: Settings,
+    processing_app: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class ReferenceExtractor:
+        def extract(self, path: Path, _context: object) -> RawExtraction:
+            vendor, external_ref = path.read_text().split("|")
+            return RawExtraction(
+                extractor_name="reference-test",
+                kind="csv",
+                rows=[
+                    RawRow(
+                        line_no=0,
+                        values={
+                            "item_name": "Widget",
+                            "quantity": "1",
+                            "line_total": "10",
+                            "direction": "bought",
+                        },
+                        confidence=1.0,
+                    )
+                ],
+                metadata={"vendor": vendor, "external_ref": external_ref},
+            )
+
+    monkeypatch.setattr(
+        "app.services.processing.build_extractor",
+        lambda *_args: ReferenceExtractor(),
+    )
+    first, first_job = await seed_document(
+        session, test_settings, content=b"Store One|INV-41", filename="first.csv"
+    )
+    second, second_job = await seed_document(
+        session, test_settings, content=b" store one | inv-41 ", filename="second.csv"
+    )
+    different_vendor, different_vendor_job = await seed_document(
+        session, test_settings, content=b"Store Two|INV-41", filename="different.csv"
+    )
+    third, third_job = await seed_document(
+        session, test_settings, content=b"STORE ONE|INV-41", filename="third.csv"
+    )
+
+    for job in (first_job, second_job, different_vendor_job, third_job):
+        await process_document(processing_app, session, job)
+        job.status = JobStatus.DONE
+    await session.commit()
+
+    await session.refresh(second)
+    await session.refresh(different_vendor)
+    await session.refresh(third)
+    assert second.duplicate_of_document_id == first.id
+    assert different_vendor.duplicate_of_document_id is None
+    assert third.duplicate_of_document_id == first.id
+    detail = client.get(f"/api/v1/documents/{second.id}").json()["data"]
+    assert detail["duplicate_of_document_id"] == str(first.id)
+
+    replacement = client.post(
+        f"/api/v1/documents/{second.id}/resolve-duplicate",
+        json={"action": "replace"},
+    )
+    assert replacement.status_code == 200, replacement.text
+    assert replacement.json()["data"]["resolution"] == "replaced"
+    assert replacement.json()["data"]["existing_document_id"] == str(first.id)
+
+    await session.refresh(first)
+    await session.refresh(second)
+    await session.refresh(third)
+    assert first.deleted_at is not None
+    assert second.deleted_at is None
+    assert third.duplicate_of_document_id == second.id
+
+    keep_both = client.post(
+        f"/api/v1/documents/{third.id}/resolve-duplicate",
+        json={"action": "keep_both"},
+    )
+    assert keep_both.status_code == 200, keep_both.text
+    assert keep_both.json()["data"]["resolution"] == "kept_both"
+    await session.refresh(third)
+    assert third.duplicate_of_document_id is None

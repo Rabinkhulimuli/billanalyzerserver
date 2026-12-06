@@ -10,7 +10,7 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class TotalsOut(BaseModel):
@@ -46,11 +46,14 @@ class ItemReportRow(CurrencyTotalsOut):
     name: str
     normalized_name: str
     unit_token: str | None = None
+    source_currencies: list[str] = Field(default_factory=list)
 
 
 class ItemReportOut(BaseModel):
     rows: list[ItemReportRow]
     undated: list[CurrencyTotalsOut]
+    display_currency: str | None = None
+    exchange_rate_provider: str | None = None
 
 
 class LedgerRow(BaseModel):

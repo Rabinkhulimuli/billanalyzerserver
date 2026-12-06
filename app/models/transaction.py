@@ -97,7 +97,7 @@ class Transaction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     unit_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     line_total: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     direction: Mapped[str] = mapped_column(
-        String(16), nullable=False, default=Direction.UNKNOWN, server_default=text("'unknown'")
+        String(16), nullable=False, default=Direction.BOUGHT, server_default=text("'bought'")
     )
     txn_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     date_source: Mapped[str] = mapped_column(

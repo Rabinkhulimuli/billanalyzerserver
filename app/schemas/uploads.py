@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -74,6 +75,7 @@ class DocumentOut(BaseModel):
     document_total: Decimal | None
     vendor: str | None
     external_ref: str | None
+    duplicate_of_document_id: uuid.UUID | None = None
     uploaded_at: datetime
     processed_at: datetime | None
     deleted_at: datetime | None
@@ -156,3 +158,15 @@ class ReprocessOut(BaseModel):
     document_id: uuid.UUID
     job_id: uuid.UUID
     status: str
+
+
+class DocumentDuplicateResolutionIn(BaseModel):
+    action: Literal["replace", "keep_both"]
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class DocumentDuplicateResolutionOut(BaseModel):
+    document_id: uuid.UUID
+    existing_document_id: uuid.UUID
+    resolution: Literal["replaced", "kept_both"]

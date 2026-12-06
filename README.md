@@ -38,7 +38,11 @@ Keep route handlers focused on HTTP concerns and call services for reusable
 query or business logic. Feature-specific frontend components should remain
 inside their feature unless they are genuinely shared.
 
-## Quick start (Docker)
+## Quick start (Docker development)
+
+Docker Compose starts a local PostgreSQL 16 database and the API. Its database
+data is kept in a named volume. The development database uses local-only
+credentials; do not reuse them in production.
 
 Set a signing key in your shell before starting the application. In PowerShell:
 
@@ -50,9 +54,9 @@ docker compose up --build
 # Health: http://localhost:8000/health
 ```
 
-Set `DATABASE_URL` in `.env` to a PostgreSQL instance reachable from this environment.
-The app container waits for that database, runs `alembic upgrade head`, then starts
-Uvicorn. Docker Compose does not start a local PostgreSQL server.
+The app waits for PostgreSQL to become healthy, runs `alembic upgrade head`, then
+starts Uvicorn. The app container connects to the database using the Compose
+service name `db`; `POSTGRES_PORT` controls the port exposed on your machine.
 OCR in Docker includes English + Nepali (`tesseract-ocr-eng`, `tesseract-ocr-nep`).
 
 ## Local development
@@ -63,15 +67,19 @@ py -3.12 -m venv .venv
 pip install -e ".[dev]"
 copy .env.example .env
 $env:AUTH_SECRET_KEY = (& python -c "import secrets; print(secrets.token_urlsafe(48))")
-# Set DATABASE_URL in .env to a PostgreSQL instance reachable from this machine.
+# Start the local PostgreSQL service (keep it running while developing).
+docker compose up -d db
 alembic upgrade head
 uvicorn app.main:app --reload
 pytest
 ```
 
-The application does not create or start a local PostgreSQL server. For Render,
-use the database's internal URL from a Render service; local development requires
-a URL reachable from your machine.
+For local Python development, `.env` uses `localhost:5432` to reach the Compose
+database. If you changed `POSTGRES_PORT`, update the port in `DATABASE_URL` too.
+For production, deploy the API with `ENVIRONMENT=production` and set `DATABASE_URL`
+to the hosted PostgreSQL connection URL in the hosting provider's environment
+settings. Production should not use the local Compose database or its development
+credentials. For Render, use the database's internal URL from a Render service.
 
 ## Configuration
 
@@ -84,16 +92,31 @@ secure cookies). New accounts can register with email and a password of at least
 12 characters. Passwords are stored using Argon2id hashes, not plaintext.
 `AUTH_ENABLED=false` exists only for isolated legacy/test workspaces; do not
 disable authentication in production.
+API requests are limited to 120 per 60 seconds per client IP by default.
+Registration and login are limited to 5 requests per 60 seconds. Limits are
+stored in process memory, so each worker/instance has a separate quota. For
+multi-worker or multi-instance deployments, enforce a shared limit at the trusted
+proxy or use a shared rate-limit store. Behind a proxy, configure Uvicorn to trust
+only that proxy's forwarded headers; never trust arbitrary `X-Forwarded-For`
+values.
+Responses also include Helmet-style security headers (including `nosniff`,
+frame protection, and a restrictive CSP for API responses); HSTS is sent only
+when `ENVIRONMENT` is `production`/`prod` or secure cookies are enabled. The
+Swagger and ReDoc pages omit CSP so their bundled UI can load.
 Highlights:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | Required (see `.env.example`) | PostgreSQL connection URL |
+| `DATABASE_URL` | Local URL in `.env.example`; hosted URL in production | PostgreSQL connection URL |
 | `AUTH_ENABLED` | `true` | Require an authenticated account for application APIs |
 | `AUTH_SECRET_KEY` | — | Secret for signing expiring session cookies; required when auth is enabled |
 | `AUTH_ACCESS_TOKEN_MINUTES` | `60` | Session lifetime |
 | `AUTH_COOKIE_NAME` | `appanalytics_session` | HttpOnly session cookie name |
 | `AUTH_COOKIE_SECURE` | `false` | Mark cookies Secure; always enabled in production environment mode |
+| `RATE_LIMIT_REQUESTS` | `120` | API requests per client IP per fixed window |
+| `RATE_LIMIT_WINDOW_SECONDS` | `60` | General API rate-limit window in seconds |
+| `AUTH_RATE_LIMIT_REQUESTS` | `5` | Login/register requests per client IP per fixed window |
+| `AUTH_RATE_LIMIT_WINDOW_SECONDS` | `60` | Login/register rate-limit window in seconds |
 | `STORAGE_DIR` | `./storage` | Upload storage root |
 | `STORAGE_BACKEND` | `cloudinary` | `cloudinary` or `local` |
 | `CLOUDINARY_URL` | — | Cloudinary account URL; required for Cloudinary storage |
@@ -128,6 +151,9 @@ deterministic normalization and review flow; no OpenAI call is made by tests.
 - Money is always `NUMERIC` / `Decimal`; floats are never used for amounts.
 - Dates are stored as canonical AD. BS (Bikram Sambat) input is converted on ingest
   and a BS display value is returned where useful.
+- Rows without an explicit direction default to purchased/expense; recognized
+  sales, income, gain, or profit signals are treated as credit. Conflicting debit
+  and credit columns remain unclassified for review.
 - Source files use generated identifiers; original filenames are metadata only.
 - Duplicates and merged rows are excluded from reports by default, never deleted.
 - Merges are audited and can be undone. Merged transaction rows remain visible as

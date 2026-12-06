@@ -22,7 +22,11 @@ from app.core.db import Database
 from app.core.enums import JobType
 from app.core.exceptions import AppError
 from app.core.logging import configure_logging
-from app.core.middleware import RequestContextMiddleware
+from app.core.middleware import (
+    RateLimitMiddleware,
+    RequestContextMiddleware,
+    SecurityHeadersMiddleware,
+)
 from app.core.responses import error_payload
 from app.services.auth import require_auth_secret
 from app.services.processing import process_document
@@ -84,6 +88,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = resolved
     app.state.db = Database(resolved.database_url)
 
+    app.add_middleware(RateLimitMiddleware, settings=resolved)
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        hsts_enabled=(
+            resolved.auth_cookie_secure
+            or resolved.environment.lower() in {"prod", "production"}
+        ),
+    )
     app.add_middleware(RequestContextMiddleware)
     if resolved.cors_origins:
         app.add_middleware(
@@ -92,7 +104,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
-            expose_headers=["X-Request-ID"],
+            expose_headers=[
+                "X-Request-ID",
+                "Retry-After",
+                "X-RateLimit-Limit",
+                "X-RateLimit-Remaining",
+                "X-RateLimit-Reset",
+            ],
         )
 
     @app.exception_handler(AppError)

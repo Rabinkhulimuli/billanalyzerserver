@@ -9,7 +9,9 @@ from app.core.enums import Direction
 _DEBIT_WORDS = re.compile(
     r"(?i)\b(?:debit|dr|withdraw(?:al)?|paid(?:\s+out)?|payment\s+out|expense|expenses)\b"
 )
-_CREDIT_WORDS = re.compile(r"(?i)\b(?:credit|cr|deposit|received|receipt|income|payment\s+in)\b")
+_CREDIT_WORDS = re.compile(
+    r"(?i)\b(?:credit|cr|deposit|received|receipt|income|gain(?:s)?|profit(?:s)?|payment\s+in)\b"
+)
 _SOLD_WORDS = re.compile(r"(?i)\b(?:sold|sale|sales|revenue)\b")
 _BOUGHT_WORDS = re.compile(
     r"(?i)\b(?:purchased?|bought|procurement|supplier\s+bill|purchase\s+bill)\b"
@@ -71,7 +73,7 @@ def infer_direction(
     """Resolve a row's direction.
 
     Priority: explicit column > debit/credit columns > upload hint > keywords.
-    Conflicting debit *and* credit values deliberately return ``unknown``.
+    Unmarked rows default to bought; conflicting debit and credit values remain unknown.
     """
     explicit_direction = direction_from_value(explicit)
     if explicit_direction is not None:
@@ -101,4 +103,4 @@ def infer_direction(
         return Direction.DEBIT
     if _CREDIT_WORDS.search(text):
         return Direction.CREDIT
-    return Direction.UNKNOWN
+    return Direction.BOUGHT

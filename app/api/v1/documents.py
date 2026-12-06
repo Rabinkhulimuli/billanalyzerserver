@@ -5,9 +5,10 @@ from __future__ import annotations
 import uuid
 from contextlib import suppress
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +42,8 @@ from app.models import (
 from app.normalizers.items import clean_item_name, normalize_item_name
 from app.schemas.uploads import (
     DocumentDetailOut,
+    DocumentDuplicateResolutionIn,
+    DocumentDuplicateResolutionOut,
     DocumentGroupOut,
     DocumentItemOut,
     DocumentItemReviewIn,
@@ -380,6 +383,75 @@ async def get_document(
     )
 
 
+@router.post(
+    "/{document_id}/resolve-duplicate",
+    summary="Confirm or dismiss a voucher/reference duplicate",
+    description=(
+        "After extraction reports a matching vendor and voucher/reference, use "
+        "action='replace' to soft-delete the previous document, or action='keep_both' "
+        "to retain both documents."
+    ),
+)
+async def resolve_document_duplicate(
+    document_id: uuid.UUID,
+    payload: DocumentDuplicateResolutionIn,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> dict:
+    document = await session.scalar(
+        select(Document)
+        .where(Document.id == document_id, Document.user_id == user.id)
+        .with_for_update()
+    )
+    if document is None:
+        raise NotFoundError("Document not found")
+    if document.deleted_at is not None:
+        raise ConflictError("Restore the document before resolving its duplicate")
+    await _ensure_document_idle(session, document)
+
+    existing_id = document.duplicate_of_document_id
+    if existing_id is None:
+        raise ConflictError("Document has no pending voucher/reference duplicate")
+    existing = await session.scalar(
+        select(Document)
+        .where(Document.id == existing_id, Document.user_id == user.id)
+        .with_for_update()
+    )
+    if existing is None or existing.deleted_at is not None:
+        raise ConflictError("The matched document is no longer active")
+    await _ensure_document_idle(session, existing)
+
+    if payload.action == "replace":
+        if await document_has_applied_merges(session, user.id, document.id) or (
+            await document_has_applied_merges(session, user.id, existing.id)
+        ):
+            raise ConflictError("Undo applied merges before replacing a duplicate document")
+        existing.deleted_at = datetime.now(UTC)
+        await session.execute(
+            update(Document)
+            .where(
+                Document.user_id == user.id,
+                Document.id != document.id,
+                Document.duplicate_of_document_id == existing.id,
+                Document.deleted_at.is_(None),
+            )
+            .values(duplicate_of_document_id=document.id)
+        )
+        resolution: Literal["replaced", "kept_both"] = "replaced"
+    else:
+        resolution = "kept_both"
+
+    document.duplicate_of_document_id = None
+    await session.commit()
+    return success(
+        DocumentDuplicateResolutionOut(
+            document_id=document.id,
+            existing_document_id=existing.id,
+            resolution=resolution,
+        )
+    )
+
+
 @router.patch(
     "/{document_id}/transactions/{transaction_id}",
     summary="Edit a document transaction",
@@ -600,6 +672,14 @@ async def delete_document(
     # partial SHA-256 index allows re-uploading the same content later.
     if document.deleted_at is None:
         document.deleted_at = datetime.now(UTC)
+        await session.execute(
+            update(Document)
+            .where(
+                Document.user_id == user.id,
+                Document.duplicate_of_document_id == document.id,
+            )
+            .values(duplicate_of_document_id=None)
+        )
         await session.commit()
         await session.refresh(document)
     return success(DocumentOut.model_validate(document))

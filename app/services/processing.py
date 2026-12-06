@@ -16,7 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from fastapi import FastAPI
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -25,7 +25,16 @@ from app.core.exceptions import CloudinaryStorageError, ProcessingError
 from app.extractors.base import Extractor
 from app.extractors.registry import build_extractor
 from app.extractors.types import ExtractorContext, RawExtraction
-from app.models import Document, ExtractionRun, Item, ItemAlias, Job, Transaction, UploadBatch
+from app.models import (
+    Document,
+    ExtractionRun,
+    Item,
+    ItemAlias,
+    Job,
+    Transaction,
+    UploadBatch,
+    User,
+)
 from app.normalizers.aliases import AliasMap, AliasTarget
 from app.normalizers.dates import parse_date
 from app.normalizers.items import find_unit_token
@@ -142,6 +151,30 @@ def _document_total(
     return quantize_money(sum(values, Decimal("0.00")))
 
 
+async def _find_reference_duplicate(
+    session: AsyncSession, document: Document
+) -> Document | None:
+    vendor = clean_text(document.vendor).casefold()
+    external_ref = clean_text(document.external_ref).casefold()
+    if not vendor or not external_ref:
+        return None
+
+    return await session.scalar(
+        select(Document)
+        .where(
+            Document.user_id == document.user_id,
+            Document.id != document.id,
+            Document.deleted_at.is_(None),
+            Document.merged_into_id.is_(None),
+            Document.duplicate_of_document_id.is_(None),
+            func.lower(func.trim(Document.vendor)) == vendor,
+            func.lower(func.trim(Document.external_ref)) == external_ref,
+        )
+        .order_by(Document.uploaded_at, Document.id)
+        .limit(1)
+    )
+
+
 async def _extract_and_persist(
     session: AsyncSession,
     *,
@@ -190,6 +223,15 @@ async def _extract_and_persist(
                 temporary_path.unlink(missing_ok=True)
             except OSError:
                 logger.exception("Could not remove temporary Cloudinary download")
+
+    vendor_ref = clean_text(raw.metadata.get("vendor"))
+    external_ref = clean_text(raw.metadata.get("external_ref"))
+    if vendor_ref and external_ref:
+        # Acquire this before inserting rows/items to serialize concurrent
+        # reference checks without upgrading locks held by their foreign keys.
+        await session.execute(
+            select(User.id).where(User.id == document.user_id).with_for_update()
+        )
 
     batch = await session.get(UploadBatch, document.batch_id) if document.batch_id else None
     date_system = (
@@ -271,6 +313,17 @@ async def _extract_and_persist(
     document.document_total = _document_total(raw, normalized)
     document.vendor = clean_text(raw.metadata.get("vendor")) or None
     document.external_ref = clean_text(raw.metadata.get("external_ref")) or None
+    document.duplicate_of_document_id = None
+    duplicate_document = await _find_reference_duplicate(session, document)
+    if duplicate_document is not None:
+        document.duplicate_of_document_id = duplicate_document.id
+        logger.info(
+            "Bill reference duplicate found",
+            extra={
+                "document_id": str(document.id),
+                "duplicate_of_document_id": str(duplicate_document.id),
+            },
+        )
     phash = raw.metadata.get("phash")
     if isinstance(phash, str) and phash:
         document.phash = phash

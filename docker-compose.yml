@@ -1,11 +1,29 @@
 services:
+  db:
+    image: postgres:16
+    container_name: appanalytics-db
+    environment:
+      POSTGRES_DB: appanalytics
+      POSTGRES_USER: appanalytics
+      POSTGRES_PASSWORD: appanalytics_dev
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U appanalytics -d appanalytics"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
   app:
     build:
       context: .
       dockerfile: docker/Dockerfile
     container_name: appanalytics-app
     environment:
-      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to a PostgreSQL connection string}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql+psycopg://appanalytics:appanalytics_dev@db:5432/appanalytics}
       PORT: "8000"
       STORAGE_DIR: /data/storage
       STORAGE_BACKEND: cloudinary
@@ -15,11 +33,14 @@ services:
       AI_EXTRACTION_ENABLED: ${AI_EXTRACTION_ENABLED:-false}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
-      ENVIRONMENT: production
+      ENVIRONMENT: development
       LOG_LEVEL: INFO
       OCR_LANG: eng+nep
       WORKER_ENABLED: "true"
       WORKER_CONCURRENCY: "1"
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - "8000:8000"
     volumes:
@@ -38,4 +59,5 @@ services:
       start_period: 20s
 
 volumes:
+  postgres_data:
   storage:

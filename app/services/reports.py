@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import Date, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.enums import Direction, DupStatus, TxnStatus
 from app.models import Document, Item, Transaction, UploadBatch, UploadBatchItem
 from app.normalizers.dates import ad_to_bs_string
+from app.normalizers.money import quantize_money
 from app.schemas.reports import (
     CurrencyTotalsOut,
     ItemReportOut,
@@ -33,6 +34,7 @@ from app.schemas.reports import (
     UploadFileReport,
     UploadReportOut,
 )
+from app.services.exchange_rates import historical_rates, rate_on_or_before
 
 DEBIT_DIRECTIONS = (Direction.DEBIT.value, Direction.BOUGHT.value)
 CREDIT_DIRECTIONS = (Direction.CREDIT.value, Direction.SOLD.value)
@@ -47,6 +49,11 @@ def _dec(value: Any) -> Decimal:
     return Decimal(str(value))
 
 
+def _report_date() -> Any:
+    """Use upload time only for reporting when no transaction date was extracted."""
+    return func.coalesce(Transaction.txn_date, Document.uploaded_at.cast(Date))
+
+
 def _conditions(
     user_id: uuid.UUID,
     *,
@@ -56,6 +63,7 @@ def _conditions(
     direction: Direction | None,
     include_duplicates: bool,
     include_merged: bool,
+    use_uploaded_date: bool = True,
 ) -> list[Any]:
     conditions: list[Any] = [
         Transaction.user_id == user_id,
@@ -68,10 +76,11 @@ def _conditions(
     if not include_merged:
         conditions.append(Transaction.status == TxnStatus.ACTIVE)
         conditions.append(Document.merged_into_id.is_(None))
+    filter_date = _report_date() if use_uploaded_date else Transaction.txn_date
     if date_from is not None:
-        conditions.append(Transaction.txn_date >= date_from)
+        conditions.append(filter_date >= date_from)
     if date_to is not None:
-        conditions.append(Transaction.txn_date <= date_to)
+        conditions.append(filter_date <= date_to)
     if currency:
         conditions.append(Transaction.currency == currency.upper())
     if direction is not None:
@@ -134,8 +143,14 @@ def _totals_from(row: Any) -> dict[str, Any]:
     }
 
 
-async def _undated_totals(session: AsyncSession, conditions: list[Any]) -> list[CurrencyTotalsOut]:
+async def _undated_totals(
+    session: AsyncSession,
+    conditions: list[Any],
+    *,
+    use_uploaded_date: bool = True,
+) -> list[CurrencyTotalsOut]:
     """Rows without a parseable date never disappear from a report."""
+    report_date = _report_date() if use_uploaded_date else Transaction.txn_date
     rows = (
         await session.execute(
             select(
@@ -147,7 +162,7 @@ async def _undated_totals(session: AsyncSession, conditions: list[Any]) -> list[
                 _net_sum(),
             )
             .join(Document, Document.id == Transaction.document_id)
-            .where(*conditions, Transaction.txn_date.is_(None))
+            .where(*conditions, report_date.is_(None))
             .group_by(Transaction.currency)
             .order_by(Transaction.currency)
         )
@@ -181,9 +196,10 @@ async def _period_report(
         include_duplicates=include_duplicates,
         include_merged=include_merged,
     )
-    conditions.append(Transaction.txn_date.is_not(None))
+    report_date = _report_date()
+    conditions.append(report_date.is_not(None))
 
-    period = func.date_trunc(granularity, Transaction.txn_date).cast(Date).label("period_start")
+    period = func.date_trunc(granularity, report_date).cast(Date).label("period_start")
     rows = (
         await session.execute(
             select(
@@ -317,6 +333,9 @@ async def item_report(
     direction: Direction | None = None,
     include_duplicates: bool = False,
     include_merged: bool = False,
+    limit: int | None = None,
+    ranking: Literal["most_spent", "least_spent"] = "most_spent",
+    display_currency: str | None = None,
 ) -> ItemReportOut:
     conditions = _conditions(
         user_id,
@@ -327,8 +346,9 @@ async def item_report(
         include_duplicates=include_duplicates,
         include_merged=include_merged,
     )
-    conditions.append(Transaction.txn_date.is_not(None))
+    conditions.append(_report_date().is_not(None))
 
+    report_date = _report_date()
     canonical = func.min(Item.canonical_name).label("canonical_name")
     unit_token = func.min(Item.unit_token).label("unit_token")
     display_name = func.min(Transaction.item_name).label("display_name")
@@ -342,7 +362,8 @@ async def item_report(
                 Transaction.normalized_name.label("normalized_name"),
                 display_name,
                 Transaction.currency.label("currency"),
-                func.count().label("count"),
+                report_date.label("report_date"),
+                func.count().label("transaction_count"),
                 _quantity_sum(),
                 _debit_sum(),
                 _credit_sum(),
@@ -355,22 +376,100 @@ async def item_report(
                 Transaction.item_id,
                 Transaction.normalized_name,
                 Transaction.currency,
+                report_date,
             )
-            .order_by(_net_sum().desc(), display_name)
+            .order_by(Transaction.currency, report_date, display_name)
         )
     ).all()
 
-    report_rows = [
-        ItemReportRow(
-            item_id=row.item_id,
-            name=row.canonical_name or row.display_name or row.normalized_name or "Unknown",
-            normalized_name=row.normalized_name,
-            unit_token=row.unit_token,
-            currency=row.currency,
-            **_totals_from(row),
+    target_currency = display_currency.upper() if display_currency else None
+    rates_by_currency: dict[str, dict[date, Decimal]] = {}
+    if target_currency:
+        dates_by_currency: dict[str, list[date]] = {}
+        for item_day_row in rows:
+            if item_day_row.currency != target_currency:
+                dates_by_currency.setdefault(item_day_row.currency, []).append(
+                    item_day_row.report_date
+                )
+        for source_currency, report_dates in dates_by_currency.items():
+            rates_by_currency[source_currency] = await historical_rates(
+                source_currency,
+                target_currency,
+                min(report_dates),
+                max(report_dates),
+            )
+
+    grouped: dict[tuple[uuid.UUID | None, str, str], dict[str, Any]] = {}
+    for item_day_row in rows:
+        output_currency = target_currency or item_day_row.currency
+        rate = (
+            rate_on_or_before(
+                rates_by_currency[item_day_row.currency], item_day_row.report_date
+            )
+            if target_currency and item_day_row.currency != target_currency
+            else Decimal("1")
         )
-        for row in rows
-    ]
+        key = (item_day_row.item_id, item_day_row.normalized_name, output_currency)
+        totals = grouped.setdefault(
+            key,
+            {
+                "name": (
+                    item_day_row.canonical_name
+                    or item_day_row.display_name
+                    or item_day_row.normalized_name
+                    or "Unknown"
+                ),
+                "unit_token": item_day_row.unit_token,
+                "count": 0,
+                "quantity_total": Decimal("0"),
+                "debit_total": Decimal("0"),
+                "credit_total": Decimal("0"),
+                "source_currencies": set(),
+            },
+        )
+        totals["source_currencies"].add(item_day_row.currency)
+        totals["count"] += int(item_day_row.transaction_count or 0)
+        totals["quantity_total"] += _dec(item_day_row.quantity_total)
+        totals["debit_total"] += _dec(item_day_row.debit_total) * rate
+        totals["credit_total"] += _dec(item_day_row.credit_total) * rate
+
+    report_rows: list[ItemReportRow] = []
+    for (item_id, normalized_name, output_currency), totals in grouped.items():
+        debit_total = quantize_money(_dec(totals["debit_total"])) or Decimal("0.00")
+        credit_total = quantize_money(_dec(totals["credit_total"])) or Decimal("0.00")
+        if ranking == "least_spent" and debit_total <= 0:
+            continue
+        report_rows.append(
+            ItemReportRow(
+                item_id=item_id,
+                name=totals["name"],
+                normalized_name=normalized_name,
+                unit_token=totals["unit_token"],
+                currency=output_currency,
+                count=totals["count"],
+                quantity_total=_dec(totals["quantity_total"]),
+                debit_total=debit_total,
+                credit_total=credit_total,
+                net_total=quantize_money(credit_total - debit_total) or Decimal("0.00"),
+                source_currencies=sorted(totals["source_currencies"]),
+            )
+        )
+
+    if ranking == "most_spent":
+        report_rows.sort(key=lambda row: (row.currency, -row.debit_total, row.name.casefold()))
+    else:
+        report_rows.sort(key=lambda row: (row.currency, row.debit_total, row.name.casefold()))
+    if limit is not None:
+        rows_per_currency: dict[str, int] = {}
+        limited_rows: list[ItemReportRow] = []
+        for item_row in report_rows:
+            count = rows_per_currency.get(item_row.currency, 0)
+            if count >= limit:
+                continue
+            limited_rows.append(item_row)
+            rows_per_currency[item_row.currency] = count + 1
+        report_rows = limited_rows
+
     return ItemReportOut(
         rows=report_rows,
         undated=await _undated_totals(
@@ -385,6 +484,8 @@ async def item_report(
                 include_merged=include_merged,
             ),
         ),
+        display_currency=target_currency,
+        exchange_rate_provider="Frankfurter" if target_currency else None,
     )
 
 
@@ -409,6 +510,7 @@ async def ledger_report(
         direction=direction,
         include_duplicates=include_duplicates,
         include_merged=include_merged,
+        use_uploaded_date=False,
     )
     conditions.append(Transaction.txn_date.is_not(None))
 
@@ -523,7 +625,9 @@ async def ledger_report(
                     direction=direction,
                     include_duplicates=include_duplicates,
                     include_merged=include_merged,
+                    use_uploaded_date=False,
                 ),
+                use_uploaded_date=False,
             ),
         ),
         int(total),
