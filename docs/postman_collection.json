@@ -1,0 +1,179 @@
+{
+  "info": {
+    "name": "AppAnalytics API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Public-workspace API (no auth). Set {{baseUrl}} to http://localhost:8000."
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8000" },
+    { "key": "documentId", "value": "" },
+    { "key": "batchId", "value": "" },
+    { "key": "candidateId", "value": "" },
+    { "key": "suggestionId", "value": "" },
+    { "key": "operationId", "value": "" },
+    { "key": "itemId", "value": "" },
+    { "key": "aliasId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": { "method": "GET", "url": "{{baseUrl}}/health" }
+    },
+    {
+      "name": "Settings - Get",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/settings" }
+    },
+    {
+      "name": "Settings - Patch",
+      "request": {
+        "method": "PATCH",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"auto_merge_exact\": false\n}" },
+        "url": "{{baseUrl}}/api/v1/settings"
+      }
+    },
+    {
+      "name": "Uploads - Batch",
+      "request": {
+        "method": "POST",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            { "key": "files", "type": "file", "src": "" },
+            { "key": "hint_date_system", "value": "auto", "type": "text" },
+            { "key": "hint_currency", "value": "NPR", "type": "text" }
+          ]
+        },
+        "url": "{{baseUrl}}/api/v1/uploads"
+      }
+    },
+    {
+      "name": "Uploads - List Batches",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/uploads/batches" }
+    },
+    {
+      "name": "Uploads - Get Batch",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/uploads/batches/{{batchId}}" }
+    },
+    {
+      "name": "Documents - List",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/documents" }
+    },
+    {
+      "name": "Documents - Get",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/documents/{{documentId}}" }
+    },
+    {
+      "name": "Documents - Reprocess",
+      "request": { "method": "POST", "url": "{{baseUrl}}/api/v1/documents/{{documentId}}/reprocess" }
+    },
+    {
+      "name": "Documents - Soft Delete",
+      "request": { "method": "DELETE", "url": "{{baseUrl}}/api/v1/documents/{{documentId}}" }
+    },
+    {
+      "name": "Duplicates - Scan",
+      "request": { "method": "POST", "url": "{{baseUrl}}/api/v1/duplicates/scan" }
+    },
+    {
+      "name": "Duplicates - List",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/duplicates?status=pending" }
+    },
+    {
+      "name": "Duplicates - Review",
+      "request": {
+        "method": "PATCH",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"status\": \"rejected\"\n}" },
+        "url": "{{baseUrl}}/api/v1/duplicates/{{candidateId}}"
+      }
+    },
+    {
+      "name": "Merge Suggestions - List",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/merge-suggestions?status=pending" }
+    },
+    {
+      "name": "Merge Suggestions - Preview",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/merge-suggestions/{{suggestionId}}/preview" }
+    },
+    {
+      "name": "Merge Suggestions - Apply",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"combine_quantities\": false,\n  \"field_overrides\": null\n}" },
+        "url": "{{baseUrl}}/api/v1/merge-suggestions/{{suggestionId}}/apply"
+      }
+    },
+    {
+      "name": "Merge Suggestions - Dismiss",
+      "request": { "method": "POST", "url": "{{baseUrl}}/api/v1/merge-suggestions/{{suggestionId}}/dismiss" }
+    },
+    {
+      "name": "Merge Suggestions - Bulk Apply",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"suggestion_ids\": [\"{{suggestionId}}\"],\n  \"combine_quantities\": false\n}" },
+        "url": "{{baseUrl}}/api/v1/merge-suggestions/bulk-apply"
+      }
+    },
+    {
+      "name": "Merges - Manual",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"kind\": \"transaction\",\n  \"primary_id\": \"<uuid>\",\n  \"member_ids\": [\"<uuid>\"],\n  \"combine_quantities\": false\n}"
+        },
+        "url": "{{baseUrl}}/api/v1/merges"
+      }
+    },
+    {
+      "name": "Merge Operations - List",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/merge-operations" }
+    },
+    {
+      "name": "Merge Operations - Undo",
+      "request": { "method": "POST", "url": "{{baseUrl}}/api/v1/merge-operations/{{operationId}}/undo" }
+    },
+    {
+      "name": "Items - List",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/items?q=" }
+    },
+    {
+      "name": "Items - Detail",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/items/{{itemId}}" }
+    },
+    {
+      "name": "Items - Add Alias",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"alias\": \"Coke 500 ML\"\n}" },
+        "url": "{{baseUrl}}/api/v1/items/{{itemId}}/aliases"
+      }
+    },
+    {
+      "name": "Items - Delete Alias",
+      "request": { "method": "DELETE", "url": "{{baseUrl}}/api/v1/items/{{itemId}}/aliases/{{aliasId}}" }
+    },
+    {
+      "name": "Reports - Monthly",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/reports/monthly?year=2024" }
+    },
+    {
+      "name": "Reports - Yearly",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/reports/yearly" }
+    },
+    {
+      "name": "Reports - Items",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/reports/items" }
+    },
+    {
+      "name": "Reports - Ledger",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/reports/ledger?page=1&page_size=50" }
+    }
+  ]
+}
