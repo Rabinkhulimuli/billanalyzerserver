@@ -122,8 +122,8 @@ class Settings(BaseSettings):
             "postgresql+psycopg2",
         }:
             raise ValueError("DATABASE_URL must use a PostgreSQL driver")
-        if url.drivername != "postgresql+asyncpg":
-            url = url.set(drivername="postgresql+asyncpg")
+        if url.drivername != "postgresql+psycopg":
+            url = url.set(drivername="postgresql+psycopg")
         return url.render_as_string(hide_password=False)
 
     @field_validator("default_date_system")

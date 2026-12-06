@@ -11,7 +11,7 @@ to the first new account.
 ## Stack
 
 - Python 3.12, FastAPI, Uvicorn
-- PostgreSQL 16, SQLAlchemy 2.0 async + asyncpg, Alembic
+- PostgreSQL 16, SQLAlchemy 2.0 async + psycopg, Alembic; asyncpg for test utilities
 - pandas / openpyxl / xlrd, pdfplumber, pdf2image + pytesseract (OCR), OpenAI vision extraction, Pillow, imagehash, rapidfuzz
 - Pydantic v2, pytest / pytest-asyncio / httpx, ruff
 
@@ -50,7 +50,9 @@ docker compose up --build
 # Health: http://localhost:8000/health
 ```
 
-The app container waits for Postgres, runs `alembic upgrade head`, then starts Uvicorn.
+Set `DATABASE_URL` in `.env` to a PostgreSQL instance reachable from this environment.
+The app container waits for that database, runs `alembic upgrade head`, then starts
+Uvicorn. Docker Compose does not start a local PostgreSQL server.
 OCR in Docker includes English + Nepali (`tesseract-ocr-eng`, `tesseract-ocr-nep`).
 
 ## Local development
@@ -61,14 +63,15 @@ py -3.12 -m venv .venv
 pip install -e ".[dev]"
 copy .env.example .env
 $env:AUTH_SECRET_KEY = (& python -c "import secrets; print(secrets.token_urlsafe(48))")
-docker compose up -d db
+# Set DATABASE_URL in .env to a PostgreSQL instance reachable from this machine.
 alembic upgrade head
 uvicorn app.main:app --reload
 pytest
 ```
 
-The compose database is exposed on host port **5433** to avoid clashing with a local
-PostgreSQL install.
+The application does not create or start a local PostgreSQL server. For Render,
+use the database's internal URL from a Render service; local development requires
+a URL reachable from your machine.
 
 ## Configuration
 
@@ -85,7 +88,7 @@ Highlights:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | Required (see `.env.example` for local development) | Async SQLAlchemy DSN |
+| `DATABASE_URL` | Required (see `.env.example`) | PostgreSQL connection URL |
 | `AUTH_ENABLED` | `true` | Require an authenticated account for application APIs |
 | `AUTH_SECRET_KEY` | — | Secret for signing expiring session cookies; required when auth is enabled |
 | `AUTH_ACCESS_TOKEN_MINUTES` | `60` | Session lifetime |
