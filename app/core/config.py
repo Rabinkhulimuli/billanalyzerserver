@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 DEFAULT_STORAGE_DIR = Path("storage")
 
@@ -112,7 +113,18 @@ class Settings(BaseSettings):
     def _require_database_url(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("DATABASE_URL must be configured")
-        return value
+        url = make_url(value.strip())
+        if url.drivername not in {
+            "postgres",
+            "postgresql",
+            "postgresql+asyncpg",
+            "postgresql+psycopg",
+            "postgresql+psycopg2",
+        }:
+            raise ValueError("DATABASE_URL must use a PostgreSQL driver")
+        if url.drivername != "postgresql+asyncpg":
+            url = url.set(drivername="postgresql+asyncpg")
+        return url.render_as_string(hide_password=False)
 
     @field_validator("default_date_system")
     @classmethod

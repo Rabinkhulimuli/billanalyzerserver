@@ -26,3 +26,23 @@ def test_database_url_is_loaded_from_environment(
     monkeypatch.setenv("DATABASE_URL", database_url)
 
     assert _settings_without_dotenv().database_url == database_url
+
+
+@pytest.mark.parametrize(
+    "database_url",
+    [
+        "postgres://user:pass@db.example:5432/app",
+        "postgresql://user:pass@db.example:5432/app",
+        "postgresql+psycopg://user:pass@db.example:5432/app",
+        "postgresql+psycopg2://user:pass@db.example:5432/app",
+    ],
+)
+def test_postgres_urls_are_normalized_to_asyncpg(
+    monkeypatch: pytest.MonkeyPatch,
+    database_url: str,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", database_url)
+
+    assert _settings_without_dotenv().database_url == (
+        "postgresql+asyncpg://user:pass@db.example:5432/app"
+    )
